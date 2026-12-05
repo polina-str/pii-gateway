@@ -4,7 +4,7 @@
 
 PROJECT_NAME = pii-gateway
 PYTHON_VERSION = 3.12
-PYTHON_INTERPRETER = python
+PYTHON_INTERPRETER = .venv/bin/python
 
 #################################################################################
 # COMMANDS                                                                      #
@@ -14,10 +14,8 @@ PYTHON_INTERPRETER = python
 ## Install Python dependencies
 .PHONY: requirements
 requirements:
-	pip install -e .
-	
-
-
+	.venv/bin/pip install -r requirements.txt
+	.venv/bin/pip install -e .
 
 ## Delete all compiled Python files
 .PHONY: clean
@@ -57,6 +55,24 @@ test:
 .PHONY: data
 data: requirements
 	$(PYTHON_INTERPRETER) pii_gateway/dataset.py
+
+
+## Train baseline NER model (quick test, ~15 seconds on CPU)
+.PHONY: train
+train: requirements
+	$(PYTHON_INTERPRETER) pii_gateway/modeling/train.py --max-samples 300 --epochs 1
+
+
+## Train full baseline NER model (for report, ~5-10 minutes on CPU)
+.PHONY: train-full
+train-full: requirements
+	$(PYTHON_INTERPRETER) pii_gateway/modeling/train.py --max-samples 3000 --epochs 3 --batch-size 16
+
+## Generate synthetic PII data for Evidently AI
+.PHONY: synthetic
+synthetic: requirements
+	$(PYTHON_INTERPRETER) scripts/generate_synthetic_pii.py
+
 
 
 #################################################################################

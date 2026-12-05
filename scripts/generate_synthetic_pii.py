@@ -1,152 +1,206 @@
+"""
+Генерация синтетических данных с PII для Evidently AI и тестов.
+Форматы соответствуют российским стандартам.
+"""
 import json
 import random
-import re
 from pathlib import Path
 from faker import Faker
+import typer
+from loguru import logger
 
-fake = Faker("ru_RU")
-Faker.seed(42)
-random.seed(42)
+from pii_gateway.config import RAW_DATA_DIR
 
-# Соответствие тегов стандарту wikiann/ru (7 классов)
-LABEL2ID = {
-    "O": 0,
-    "B-PER": 1,
-    "I-PER": 2,
-    "B-ORG": 3,
-    "I-ORG": 4,
-    "B-LOC": 5,
-    "I-LOC": 6,
-}
+app = typer.Typer()
 
-TEMPLATES = [
-    "Договор №{doc_num} заключен между {org1} и {org2} в лице представителя {person}. Паспорт {passport}, ИНН {inn}, телефон {phone}.",
-    "Клиент {person} из города {city} (email: {email}, тел. {phone}) запросил выписку в банке {org1} по карте {card}.",
-    "Заявление от сотрудника компании {org1}: {person}, СНИЛС {snils}, паспорт {passport}. Документ направлен в ФНС России.",
-    "Акт выполненных работ подписан подрядчиком {org1} ({person}) и заказчиком {org2}. Реквизиты: ИНН {inn}, карта {card}.",
-    "В Арбитражный суд города {city} поступило обращение от {person} ({org1}, тел. {phone}, паспорт {passport}).",
+
+def get_gender_from_name(name: str) -> str:
+    """
+    Определяет пол по фамилии/отчеству.
+    Возвращает 'male' или 'female'.
+    """
+    parts = name.split()
+    if len(parts) < 2:
+        return 'male'  # по умолчанию
+    
+    surname = parts[0]
+    patronymic = parts[2] if len(parts) > 2 else ""
+    
+    # Женские фамилии заканчиваются на -а, -я (Иванова, Смирнова)
+    # Женские отчества заканчиваются на -на (Ивановна, Петровна)
+    if surname.endswith(('а', 'я')) or patronymic.endswith('на'):
+        return 'female'
+    return 'male'
+
+
+def generate_russian_passport(fake: Faker) -> str:
+    """Паспорт РФ: серия 4 цифры + номер 6 цифр (например '4510 123456')."""
+    series = f"{fake.random_int(1000, 9999)}"
+    number = f"{fake.random_int(100000, 999999)}"
+    return f"{series} {number}"
+
+
+def generate_inn(fake: Faker) -> str:
+    """ИНН: 10 цифр (юрлицо) или 12 цифр (физлицо)."""
+    length = random.choice([10, 12])
+    return "".join([str(fake.random_digit()) for _ in range(length)])
+
+
+def generate_snils(fake: Faker) -> str:
+    """СНИЛС: XXX-XXX-XXX XX (9 цифр + 2 контрольные)."""
+    part1 = f"{fake.random_int(100, 999)}"
+    part2 = f"{fake.random_int(100, 999)}"
+    part3 = f"{fake.random_int(100, 999)}"
+    check = f"{fake.random_int(10, 99)}"
+    return f"{part1}-{part2}-{part3} {check}"
+
+
+def generate_russian_phone(fake: Faker) -> str:
+    """Телефон РФ: +7 (9XX) XXX-XX-XX или 8 (9XX) XXX-XX-XX."""
+    prefix = random.choice(["+7", "8"])
+    code = fake.random_int(900, 999)
+    part1 = fake.random_int(100, 999)
+    part2 = fake.random_int(10, 99)
+    part3 = fake.random_int(10, 99)
+    return f"{prefix} ({code}) {part1}-{part2}-{part3}"
+
+
+def clean_address_prefix(city: str) -> str:
+    """Убирает двойные префиксы типа 'г. п.' или 'г. г.'."""
+    # Если город начинается с "г. " или "п. ", оставляем как есть
+    # Иначе добавляем "г. "
+    if city.startswith(('г. ', 'п. ', 'с. ', 'ст. ')):
+        return city
+    return f"г. {city}"
+
+
+def clean_street_prefix(street: str) -> str:
+    """Убирает двойные префиксы типа 'ул. пр.'."""
+    # Оставляем только первый префикс
+    if street.startswith(('ул. ', 'пр. ', 'пер. ', 'бул. ', 'наб. ')):
+        return street
+    return f"ул. {street}"
+
+
+# Шаблоны документов с согласованием рода
+TEMPLATES_MALE = [
+    (
+        "Гражданин {person}, паспорт {passport}, ИНН {inn}, СНИЛС {snils}, "
+        "телефон {phone}, проживает по адресу: {city}, {street}, д. {building}."
+    ),
+    (
+        "Сотрудник {person}, паспорт серия и номер {passport}, ИНН {inn}, "
+        "СНИЛС {snils}. Контактный телефон: {phone}. "
+        "Адрес регистрации: {city}, {street}, дом {building}, кв. {apt}."
+    ),
+    (
+        "Заявление от {person}. Паспорт: {passport}. ИНН: {inn}. "
+        "СНИЛС: {snils}. Телефон для связи: {phone}. "
+        "Город проживания: {city}."
+    ),
+    (
+        "Договор с гражданином {person} (паспорт {passport}, ИНН {inn}, "
+        "СНИЛС {snils}). Контактный номер: {phone}. "
+        "Адрес: {city}, {street}, д. {building}, кв. {apt}."
+    ),
+    (
+        "Анкета заемщика: ФИО {person}, паспорт {passport}, ИНН {inn}, "
+        "СНИЛС {snils}, тел. {phone}. Место жительства: {city}, {street}, д. {building}."
+    ),
+]
+
+TEMPLATES_FEMALE = [
+    (
+        "Гражданка {person}, паспорт {passport}, ИНН {inn}, СНИЛС {snils}, "
+        "телефон {phone}, проживает по адресу: {city}, {street}, д. {building}."
+    ),
+    (
+        "Сотрудница {person}, паспорт серия и номер {passport}, ИНН {inn}, "
+        "СНИЛС {snils}. Контактный телефон: {phone}. "
+        "Адрес регистрации: {city}, {street}, дом {building}, кв. {apt}."
+    ),
+    (
+        "Заявление от {person}. Паспорт: {passport}. ИНН: {inn}. "
+        "СНИЛС: {snils}. Телефон для связи: {phone}. "
+        "Город проживания: {city}."
+    ),
+    (
+        "Договор с гражданкой {person} (паспорт {passport}, ИНН {inn}, "
+        "СНИЛС {snils}). Контактный номер: {phone}. "
+        "Адрес: {city}, {street}, д. {building}, кв. {apt}."
+    ),
+    (
+        "Анкета заемщика: ФИО {person}, паспорт {passport}, ИНН {inn}, "
+        "СНИЛС {snils}, тел. {phone}. Место жительства: {city}, {street}, д. {building}."
+    ),
 ]
 
 
-def generate_company() -> str:
-    forms = ["ООО", "ПАО", "АО", "ЗАО"]
-    names = ["Вектор", "Альфа-Логистик", "Северсталь-Проект", "ТехноСтрой", "Газпром-Медиа", "Сириус", "Орион", "Балтика"]
-    return f"{random.choice(forms)} «{random.choice(names)}»"
+@app.command()
+def generate(
+    num_samples: int = typer.Option(200, help="Количество синтетических примеров"),
+    output_path: Path = typer.Option(
+        RAW_DATA_DIR / "synthetic_pii.jsonl",
+        help="Путь к выходному файлу",
+    ),
+    seed: int = typer.Option(42, help="Seed для воспроизводимости"),
+):
+    """
+    Генерирует сырые тексты с российскими PII-данными:
+    ФИО, паспорт, ИНН, СНИЛС, телефон, адрес.
+    """
+    fake = Faker("ru_RU")
+    Faker.seed(seed)
+    random.seed(seed)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
 
-
-def generate_passport() -> str:
-    return f"{random.randint(1000, 9999)} {random.randint(100000, 999999)}"
-
-
-def generate_inn() -> str:
-    return "".join([str(random.randint(0, 9)) for _ in range(12)])
-
-
-def generate_snils() -> str:
-    return (
-        f"{random.randint(100, 999)}-"
-        f"{random.randint(100, 999)}-"
-        f"{random.randint(100, 999)} "
-        f"{random.randint(10, 99)}"
-    )
-
-
-def generate_card() -> str:
-    return " ".join([str(random.randint(1000, 9999)) for _ in range(4)])
-
-
-def generate_phone() -> str:
-    return (
-        f"+7 ({random.randint(900, 999)}) "
-        f"{random.randint(100, 999)}-"
-        f"{random.randint(10, 99)}-"
-        f"{random.randint(10, 99)}"
-    )
-
-
-def build_bio_tokens(text: str, spans: list[tuple[str, str]]) -> tuple[list[str], list[int]]:
-    """Разбивает текст на токены и проставляет BIO-метки для PER, ORG, LOC."""
-    tokens = re.findall(r"\w+|[^\w\s]", text, re.UNICODE)
-    tags = ["O"] * len(tokens)
-
-    for entity_text, label_prefix in spans:
-        ent_tokens = re.findall(r"\w+|[^\w\s]", entity_text, re.UNICODE)
-        if not ent_tokens:
-            continue
-        n = len(ent_tokens)
-        for i in range(len(tokens) - n + 1):
-            if tokens[i : i + n] == ent_tokens and all(t == "O" for t in tags[i : i + n]):
-                tags[i] = f"B-{label_prefix}"
-                for j in range(1, n):
-                    tags[i + j] = f"I-{label_prefix}"
-                break
-
-    tag_ids = [LABEL2ID[t] for t in tags]
-    return tokens, tag_ids
-
-
-def main(num_samples: int = 300, output_path: str = "data/raw/synthetic_pii.jsonl") -> None:
-    out_file = Path(output_path)
-    out_file.parent.mkdir(parents=True, exist_ok=True)
+    logger.info(f"Генерация {num_samples} синтетических примеров (seed={seed})...")
 
     records = []
     for i in range(num_samples):
         person = fake.name()
-        org1 = generate_company()
-        org2 = generate_company()
-        while org2 == org1:
-            org2 = generate_company()
-        city = fake.city_name()
+        gender = get_gender_from_name(person)
+        
+        passport = generate_russian_passport(fake)
+        inn = generate_inn(fake)
+        snils = generate_snils(fake)
+        phone = generate_russian_phone(fake)
+        
+        city = clean_address_prefix(fake.city())
+        street = clean_street_prefix(fake.street_name())
+        building = str(fake.random_int(1, 200))
+        apt = str(fake.random_int(1, 300))
 
-        regex_entities = {
-            "PASSPORT_RU": generate_passport(),
-            "INN": generate_inn(),
-            "SNILS": generate_snils(),
-            "CARD": generate_card(),
-            "PHONE_RU": generate_phone(),
-            "EMAIL": fake.email(),
-        }
-
-        template = random.choice(TEMPLATES)
-        text = template.format(
-            doc_num=random.randint(100, 9999),
+        # Выбираем шаблон в зависимости от пола
+        templates = TEMPLATES_FEMALE if gender == 'female' else TEMPLATES_MALE
+        text = random.choice(templates).format(
             person=person,
-            org1=org1,
-            org2=org2,
+            passport=passport,
+            inn=inn,
+            snils=snils,
+            phone=phone,
             city=city,
-            passport=regex_entities["PASSPORT_RU"],
-            inn=regex_entities["INN"],
-            snils=regex_entities["SNILS"],
-            card=regex_entities["CARD"],
-            phone=regex_entities["PHONE_RU"],
-            email=regex_entities["EMAIL"],
+            street=street,
+            building=building,
+            apt=apt,
         )
 
-        ner_spans = [(person, "PER"), (org1, "ORG"), (org2, "ORG"), (city, "LOC")]
-        tokens, ner_tags = build_bio_tokens(text, ner_spans)
-
-        present_regex = {k: v for k, v in regex_entities.items() if v in text}
-        present_ner = {
-            "PER": [person] if person in text else [],
-            "ORG": [o for o in [org1, org2] if o in text],
-            "LOC": [city] if city in text else [],
-        }
-
-        records.append({
-            "id": i + 1,
+        record = {
+            "id": i,
             "text": text,
-            "tokens": tokens,
-            "ner_tags": ner_tags,
-            "ner_entities": present_ner,
-            "regex_entities": present_regex,
-        })
+            "source": "synthetic_faker_ru",
+            "gender": gender,
+            "pii_types": ["PER", "PASSPORT", "INN", "SNILS", "PHONE", "LOC"],
+        }
+        records.append(record)
 
-    with out_file.open("w", encoding="utf-8") as f:
-        for rec in records:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    with open(output_path, "w", encoding="utf-8") as f:
+        for record in records:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    print(f"✅ Сгенерировано {len(records)} примеров с BIO-разметкой в {out_file}")
+    logger.success(f"Сохранено {num_samples} примеров в {output_path}")
+    logger.info(f"Размер файла: {output_path.stat().st_size / 1024:.1f} KB")
 
 
 if __name__ == "__main__":
-    main()
+    app()

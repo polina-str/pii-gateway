@@ -23,6 +23,16 @@ dependencies = [
     "ruff",
     "tqdm",
     "typer",
+    # ML-зависимости для обучения NER
+    "numpy",
+    "torch",
+    "transformers",
+    "datasets",
+    "evaluate",
+    "seqeval",
+    "mlflow",
+    "accelerate",
+    "faker",
 ]
 requires-python = "~=3.12.0"
 

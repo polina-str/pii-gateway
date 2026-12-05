@@ -188,3 +188,31 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# MLflow
+mlruns/
+mlflow.db
+
+# Модели (мы используем DVC для моделей)
+models/
+!models/.gitkeep
+
+# Виртуальное окружение
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# IDE
+.vscode/
+.idea/
+
+# Данные (версионируются через DVC)
+data/raw/*.jsonl
+data/raw/*.csv
+data/raw/*.parquet
